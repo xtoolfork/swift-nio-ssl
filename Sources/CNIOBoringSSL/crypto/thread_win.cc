@@ -119,6 +119,9 @@ static void NTAPI thread_local_destructor(PVOID module, DWORD reason,
 // optimization from discarding the variable.
 //
 // Note, in the prefixed build, |p_thread_callback_boringssl| may be a macro.
+// The prefix list is generated where this Windows-only symbol doesn't exist,
+// so it is prefixed here: another BoringSSL (swift-crypto's) defines it too.
+#define p_thread_callback_boringssl CNIOBoringSSL_p_thread_callback_boringssl
 #define STRINGIFY(x) #x
 #define EXPAND_AND_STRINGIFY(x) STRINGIFY(x)
 #ifdef _WIN64

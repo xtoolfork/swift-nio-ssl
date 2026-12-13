@@ -30,6 +30,9 @@ import Musl
 import Glibc
 #elseif canImport(Android)
 import Android
+#elseif os(Windows)
+import CRT
+import WinSDK
 #else
 #error("unsupported os")
 #endif
@@ -41,12 +44,23 @@ internal typealias FILEPointer = UnsafeMutablePointer<FILE>
 #endif
 
 private let sysFopen = fopen
+private let sysFclose = fclose
+#if os(Windows)
+// Windows: VirtualLock/VirtualUnlock lock pages in memory as mlock/munlock do.
+// stat, lstat and readlink have no use here (see FileSystemObject).
+private let sysMlock = { @Sendable (addr: UnsafeRawPointer, len: Int) -> CInt in
+    VirtualLock(UnsafeMutableRawPointer(mutating: addr), SIZE_T(len)) ? 0 : -1
+}
+private let sysMunlock = { @Sendable (addr: UnsafeRawPointer, len: Int) -> CInt in
+    VirtualUnlock(UnsafeMutableRawPointer(mutating: addr), SIZE_T(len)) ? 0 : -1
+}
+#else
 private let sysMlock = mlock
 private let sysMunlock = munlock
-private let sysFclose = fclose
 private let sysStat = { @Sendable in stat($0, $1) }
 private let sysLstat = lstat
 private let sysReadlink = readlink
+#endif
 
 // MARK:- Copied code from SwiftNIO
 private func isUnacceptableErrno(_ code: CInt) -> Bool {
@@ -113,6 +127,7 @@ internal enum Posix {
         }
     }
 
+    #if !os(Windows)
     @inline(never)
     internal static func readlink(
         path: UnsafePointer<Int8>,
@@ -140,9 +155,11 @@ internal enum Posix {
         }
     }
 
+    #endif
+
     @inline(never)
     @discardableResult
-    internal static func mlock(addr: UnsafeRawPointer, len: size_t) throws -> CInt {
+    internal static func mlock(addr: UnsafeRawPointer, len: Int) throws -> CInt {
         try wrapSyscall {
             sysMlock(addr, len)
         }
@@ -150,7 +167,7 @@ internal enum Posix {
 
     @inline(never)
     @discardableResult
-    internal static func munlock(addr: UnsafeRawPointer, len: size_t) throws -> CInt {
+    internal static func munlock(addr: UnsafeRawPointer, len: Int) throws -> CInt {
         try wrapSyscall {
             sysMunlock(addr, len)
         }

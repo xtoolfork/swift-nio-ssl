@@ -24,6 +24,9 @@ import Musl
 import Glibc
 #elseif canImport(Android)
 import Android
+#elseif os(Windows)
+import CRT
+import WinSDK
 #else
 #error("unsupported os")
 #endif
@@ -57,6 +60,13 @@ internal enum FileSystemObject {
     case file
 
     static internal func pathType(path: String) -> FileSystemObject? {
+        #if os(Windows)
+        let attributes = path.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+        guard attributes != INVALID_FILE_ATTRIBUTES else {
+            return nil
+        }
+        return attributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0 ? .directory : .file
+        #else
         var statObj = stat()
         do {
             try Posix.stat(path: path, buf: &statObj)
@@ -68,6 +78,7 @@ internal enum FileSystemObject {
         return (statObj.st_mode & UInt32(S_IFDIR)) != 0 ? .directory : .file
         #else
         return (statObj.st_mode & S_IFDIR) != 0 ? .directory : .file
+        #endif
         #endif
     }
 }
@@ -762,6 +773,9 @@ extension NIOSSLContext {
             let errorStack = BoringSSLError.buildErrorStack()
             throw BoringSSLError.unknownError(errorStack)
         }
+        #elseif os(Windows)
+        // The Windows trust store: every certificate in the system ROOT store.
+        try loadWindowsSystemRoots(into: CNIOBoringSSL_SSL_CTX_get_cert_store(context)!)
         #endif
     }
 
@@ -817,6 +831,13 @@ extension NIOSSLContext {
         else { return false }
 
         // Check if the element is a symlink. If it is not, return false.
+        #if os(Windows)
+        let attributes = path.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+        guard attributes != INVALID_FILE_ATTRIBUTES else {
+            throw IOError(errnoCode: ENOENT, reason: "lstat")
+        }
+        if attributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT) == 0 { return false }
+        #else
         var buffer = stat()
         let _ = try Posix.lstat(path: path, buf: &buffer)
         // Check the mode to make sure this is a symlink
@@ -824,6 +845,7 @@ extension NIOSSLContext {
         if (buffer.st_mode & UInt32(S_IFMT)) != UInt32(S_IFLNK) { return false }
         #else
         if (buffer.st_mode & S_IFMT) != S_IFLNK { return false }
+        #endif
         #endif
 
         // Return true at this point because the file format is considered to be in rehash format and a symlink.
@@ -942,6 +964,54 @@ extension Optional where Wrapped == String {
     }
 }
 
+#if os(Windows)
+// readdir's equivalent: FindFirstFileW/FindNextFileW over `path*`, every entry
+// (with "." and ".."), as `path + name`.
+internal class DirectoryContents: Sequence, IteratorProtocol {
+
+    typealias Element = String
+    let path: String
+    private var handle: HANDLE?
+    private var data = WIN32_FIND_DATAW()
+    private var pending: Bool
+
+    init(path: String) {
+        self.path = path
+        var first = WIN32_FIND_DATAW()
+        let found = (path + "*").withCString(encodedAs: UTF16.self) { FindFirstFileW($0, &first) }
+        self.data = first
+        if let found, found != INVALID_HANDLE_VALUE {
+            self.handle = found
+            self.pending = true
+        } else {
+            self.handle = nil
+            self.pending = false
+        }
+    }
+
+    func next() -> String? {
+        guard let handle = self.handle else {
+            return nil
+        }
+        if !self.pending {
+            guard FindNextFileW(handle, &self.data) else {
+                return nil
+            }
+        }
+        self.pending = false
+        let name = withUnsafeBytes(of: &self.data.cFileName) { bytes in
+            String(decodingCString: bytes.baseAddress!.assumingMemoryBound(to: UInt16.self), as: UTF16.self)
+        }
+        return self.path + name
+    }
+
+    deinit {
+        if let handle {
+            FindClose(handle)
+        }
+    }
+}
+#else
 internal class DirectoryContents: Sequence, IteratorProtocol {
 
     typealias Element = String
@@ -976,6 +1046,7 @@ internal class DirectoryContents: Sequence, IteratorProtocol {
         closedir(dir)
     }
 }
+#endif
 
 // Used as part of the `_isRehashFormat` format to determine whether the filename is a hexadecimal
 // filename and whether its extension is a decimal digit.

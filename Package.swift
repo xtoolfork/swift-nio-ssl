@@ -120,7 +120,11 @@ let package = Package(
             ],
             exclude: includePrivacyManifest ? [] : ["PrivacyInfo.xcprivacy"],
             resources: includePrivacyManifest ? [.copy("PrivacyInfo.xcprivacy")] : [],
-            swiftSettings: strictConcurrencySettings
+            swiftSettings: strictConcurrencySettings,
+            linkerSettings: [
+                // The Windows trust store (CertOpenSystemStoreW).
+                .linkedLibrary("crypt32", .when(platforms: [.windows]))
+            ]
         ),
         .executableTarget(
             name: "NIOTLSServer",
